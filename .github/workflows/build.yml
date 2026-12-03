@@ -1,0 +1,58 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project
+        run: |
+          unzip -oq waveo.zip
+          cp -r waveo/. .
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Android project
+        run: flutter create . --project-name waveo --org com.waveo --platforms=android
+      - name: Create .env
+        run: |
+          printf 'JAMENDO_CLIENT_ID=%s\nAUDIUS_APP_NAME=waveo\n' "${{ secrets.JAMENDO_CLIENT_ID }}" > .env
+      - name: Patch AndroidManifest
+        run: |
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          perms = '''<uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <application'''
+          s = s.replace('<application', perms, 1)
+          s = s.replace('android:name=".MainActivity"', 'android:name="com.ryanheise.audioservice.AudioServiceActivity"')
+          extra = '''<service android:name="com.ryanheise.audioservice.AudioService" android:foregroundServiceType="mediaPlayback" android:exported="true">
+                  <intent-filter><action android:name="android.media.browse.MediaBrowserService"/></intent-filter>
+              </service>
+              <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver" android:exported="true">
+                  <intent-filter><action android:name="android.intent.action.MEDIA_BUTTON"/></intent-filter>
+              </receiver>
+          </application>'''
+          s = s.replace('</application>', extra, 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+      - run: flutter pub get
+      - name: Build APK
+        run: flutter build apk --release --dart-define=JAMENDO_CLIENT_ID=${{ secrets.JAMENDO_CLIENT_ID }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: waveo-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
